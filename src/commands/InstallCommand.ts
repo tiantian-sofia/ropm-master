@@ -18,7 +18,7 @@ export class InstallCommand {
 
     public logger = util.createLogger();
 
-    private moduleManager = new ModuleManager({ logger: this.logger });
+    private moduleManager!: ModuleManager;
 
 
     private get hostRootDir() {
@@ -41,11 +41,17 @@ export class InstallCommand {
     public async run(runNpmInstall = true): Promise<void> {
         await this.loadHostPackageJson();
         this.updateLogLevel();
-        await this.deleteAllRokuModulesFolders();
-        if (runNpmInstall) {
+        this.moduleManager = new ModuleManager({ logger: this.logger, dryRun: this.args.dryRun });
+        if (!this.args.dryRun) {
+            await this.deleteAllRokuModulesFolders();
+        }
+        if (runNpmInstall && !this.args.dryRun) {
             await this.npmInstall();
         }
         await this.processModules();
+        if (this.args.dryRun) {
+            this.printPreview();
+        }
     }
 
     /**
@@ -110,6 +116,49 @@ export class InstallCommand {
         }
 
         await this.moduleManager.process();
+    }
+
+    /**
+     * Print a preview of all changes that would be made during install
+     */
+    private printPreview() {
+        const modules = this.moduleManager.modules;
+        if (modules.length === 0) {
+            console.log('[dry-run] No modules to install');
+            return;
+        }
+
+        console.log(`[dry-run] Would install ${modules.length} ${modules.length === 1 ? 'module' : 'modules'}\n`);
+
+        for (const module of modules) {
+            console.log(`[dry-run] ${module.npmModuleName}@${module.version} → roku_modules/${module.ropmModuleName}`);
+
+            if (!module.fileMaps || module.fileMaps.length === 0) {
+                console.log('  (no files)');
+                continue;
+            }
+
+            for (const fileMap of module.fileMaps) {
+                const srcRelative = path.relative(module.moduleDir, fileMap.src);
+                const destRelative = path.relative(this.hostRootDir, fileMap.dest);
+                console.log(`  Copy: ${srcRelative} → ${destRelative}`);
+
+                //find the matching File object to get edit details
+                const file = module.files.find(f => f.destPath === fileMap.dest);
+                if (file && file.editDetails.length > 0) {
+                    for (const detail of file.editDetails) {
+                        if (detail.oldText === '') {
+                            //insertion edit - show what's being inserted
+                            console.log(`    Line ${detail.line}: insert "${detail.newText}"`);
+                        } else {
+                            console.log(`    Line ${detail.line}: "${detail.oldText}" → "${detail.newText}"`);
+                        }
+                    }
+                }
+            }
+
+            console.log('');
+        }
     }
 
     /**

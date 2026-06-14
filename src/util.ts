@@ -371,4 +371,9 @@ export interface CommandArgs {
      * What level of ropm's internal logging should be performed
      */
     logLevel?: LogLevel;
+
+    /**
+     * When true, show what changes would be made without actually modifying any files
+     */
+    dryRun?: boolean;
 }

@@ -21,10 +21,12 @@ export class RopmModule {
 
         public options?: {
             logger: Logger;
+            dryRun?: boolean;
         }
     ) {
         //set the logLevel provided by the RopmOptions
         this.logger = options?.logger ?? util.createLogger();
+        this.dryRun = options?.dryRun ?? false;
 
         this.npmAliasName = util.getModuleName(this.moduleDir)! as string;
 
@@ -33,6 +35,8 @@ export class RopmModule {
     }
 
     public logger: Logger;
+
+    public dryRun: boolean;
 
     /**
      * A list of globs that will always be ignored during copy from node_modules to roku_modules
@@ -221,7 +225,9 @@ export class RopmModule {
         });
 
         //copy the files for this module to their destinations in the host root dir
-        await util.copyFiles(this.fileMaps);
+        if (!this.dryRun) {
+            await util.copyFiles(this.fileMaps);
+        }
     }
 
     private program!: Program;
@@ -281,9 +287,11 @@ export class RopmModule {
         }
 
         //write the files back to disk with their changes applied
-        await Promise.all(
-            this.files.map((file) => file.write())
-        );
+        if (!this.dryRun) {
+            await Promise.all(
+                this.files.map((file) => file.write())
+            );
+        }
     }
 
     private readonly nonPrefixedFunctionMap = {

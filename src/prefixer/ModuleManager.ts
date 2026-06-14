@@ -8,12 +8,16 @@ import type { Logger } from '@rokucommunity/logger';
 export class ModuleManager {
     constructor(public options?: {
         logger: Logger;
+        dryRun?: boolean;
     }) {
         this.logger = options?.logger ?? util.createLogger();
+        this.dryRun = options?.dryRun ?? false;
     }
     public modules = [] as RopmModule[];
 
     private logger: Logger;
+
+    public dryRun: boolean;
 
     /**
      * A list of all direct dependencies of the host application.
@@ -44,7 +48,7 @@ export class ModuleManager {
      */
     public addModule(modulePath: string) {
         this.modules.push(
-            new RopmModule(this.hostRootDir, modulePath, { logger: this.logger })
+            new RopmModule(this.hostRootDir, modulePath, { logger: this.logger, dryRun: this.dryRun })
         );
     }
 

@@ -196,6 +196,11 @@ export class File {
     private edits = [] as Edit[];
 
     /**
+     * Captured edit details for dry-run preview. Populated during applyEdits().
+     */
+    public editDetails = [] as EditDetail[];
+
+    /**
      * A concrete syntax tree for any parsed xml
      */
     private xmlAst!: XMLDocument;
@@ -510,6 +515,19 @@ export class File {
                 return 0;
             }
         });
+
+        //capture edit details before applying (for dry-run preview)
+        const originalContents = this.bscFile.fileContents;
+        this.editDetails = edits.map(edit => {
+            const oldText = originalContents.substring(edit.offsetBegin, edit.offsetEnd);
+            const line = originalContents.substring(0, edit.offsetBegin).split('\n').length;
+            return {
+                line: line,
+                oldText: oldText,
+                newText: edit.newText
+            };
+        });
+
         let contents = this.bscFile.fileContents;
         const chunks = [] as string[];
         for (const edit of edits) {
@@ -761,5 +779,11 @@ export class File {
 export interface Edit {
     offsetBegin: number;
     offsetEnd: number;
+    newText: string;
+}
+
+export interface EditDetail {
+    line: number;
+    oldText: string;
     newText: string;
 }
