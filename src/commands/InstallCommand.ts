@@ -6,6 +6,8 @@ import * as fsExtra from 'fs-extra';
 import { InitCommand } from './InitCommand';
 import { CleanCommand } from './CleanCommand';
 import { ModuleManager } from '../prefixer/ModuleManager';
+import { lockFile } from '../LockFile';
+import type { LockFileData, LockModuleEntry } from '../LockFile';
 
 export class InstallCommand {
     constructor(
@@ -18,7 +20,7 @@ export class InstallCommand {
 
     public logger = util.createLogger();
 
-    private moduleManager = new ModuleManager({ logger: this.logger });
+    public moduleManager = new ModuleManager({ logger: this.logger });
 
 
     private get hostRootDir() {
@@ -45,7 +47,25 @@ export class InstallCommand {
         if (runNpmInstall) {
             await this.npmInstall();
         }
-        await this.processModules();
+
+        // Check if we can use the lock file for a fast path
+        const hasSpecificPackages = (this.args.packages?.length ?? 0) > 0;
+        const lockFilePath = lockFile.getLockFilePath(this.cwd);
+        const currentFingerprint = await lockFile.computeFingerprint(this.cwd, this.hostPackageJson!);
+        const lockData = await lockFile.read(lockFilePath);
+        const canUseLock = !hasSpecificPackages && lockFile.isValid(lockData, currentFingerprint);
+
+        if (canUseLock) {
+            this.logger.log('Using cached dependency resolution from ropm-lock.json');
+            await this.processModulesFromLock(lockData!);
+        } else {
+            if (lockData && !hasSpecificPackages) {
+                this.logger.log('ropm-lock.json is stale, re-resolving dependencies');
+            }
+            await this.processModules();
+            // Auto-generate lock file after full resolution
+            await this.writeLockFile(lockFilePath, currentFingerprint);
+        }
     }
 
     /**
@@ -110,6 +130,104 @@ export class InstallCommand {
         }
 
         await this.moduleManager.process();
+    }
+
+    /**
+     * Fast path: restore modules from lock file cache and skip dependency resolution.
+     * Only copy and transform phases are executed.
+     */
+    private async processModulesFromLock(lockData: LockFileData) {
+        this.moduleManager.hostRootDir = this.hostRootDir;
+
+        // Restore modules from cached data, skipping init and resolution
+        this.moduleManager.restoreFromLockData(
+            lockData.modules,
+            lockData.hostDependencies,
+            lockData.noprefixNpmAliases
+        );
+
+        // Run only copy + transform
+        await this.moduleManager.copyAndTransform();
+    }
+
+    /**
+     * Serialize the current module resolution state into a lock file
+     */
+    private async writeLockFile(lockFilePath: string, fingerprint: string) {
+        try {
+            const modules: LockModuleEntry[] = this.moduleManager.modules
+                .filter(m => m.isValid)
+                .map(m => ({
+                    moduleDir: m.moduleDir,
+                    npmAliasName: m.npmAliasName,
+                    npmModuleName: m.npmModuleName,
+                    ropmModuleName: m.ropmModuleName,
+                    version: m.version,
+                    dominantVersion: m.dominantVersion,
+                    packageRootDir: m.packageRootDir,
+                    prefixMap: { ...m.prefixMap }
+                }));
+
+            const data: LockFileData = {
+                version: 1,
+                fingerprint: fingerprint,
+                hostDependencies: this.moduleManager.hostDependencies,
+                noprefixNpmAliases: this.moduleManager.noprefixNpmAliases,
+                modules: modules
+            };
+
+            await lockFile.write(lockFilePath, data);
+            this.logger.log('Generated ropm-lock.json');
+        } catch (e: any) {
+            // Non-fatal: lock file generation failure should not break the install
+            this.logger.warn(`Failed to generate ropm-lock.json: ${e.message}`);
+        }
+    }
+
+    /**
+     * Run only the dependency resolution phase (no copy, no transform).
+     * Used by LockCommand to generate the lock file without installing files.
+     * Returns the resolved module manager state.
+     */
+    public async resolveOnly(runNpmInstall = true): Promise<void> {
+        await this.loadHostPackageJson();
+        this.updateLogLevel();
+        if (runNpmInstall) {
+            await this.npmInstall();
+        }
+
+        const modulePaths = this.getProdDependencies();
+
+        //remove the host module from the list (it should always be the first entry)
+        const hostModulePath = modulePaths.splice(0, 1)[0];
+        this.moduleManager.hostDependencies = await util.getModuleDependencies(hostModulePath, this.logger);
+
+        this.moduleManager.hostRootDir = this.hostRootDir;
+        this.moduleManager.noprefixNpmAliases = this.hostPackageJson?.ropm?.noprefix ?? [];
+
+        for (const modulePath of modulePaths) {
+            this.moduleManager.addModule(modulePath);
+        }
+
+        // Run init + reduce only (no copy, no transform)
+        await Promise.all(
+            this.moduleManager.modules.map(x => x.init())
+        );
+        await this.moduleManager.reduceModulesAndCreatePrefixMaps();
+    }
+
+    /**
+     * Get the host package.json (for use by LockCommand)
+     */
+    public getHostPackageJson(): RopmPackageJson | undefined {
+        return this.hostPackageJson;
+    }
+
+    /**
+     * Get the cwd (for use by LockCommand)
+     */
+    public getCwd(): string {
+        return this.cwd;
     }
 
     /**

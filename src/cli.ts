@@ -7,6 +7,7 @@ import { InitCommand } from './commands/InitCommand';
 import { CleanCommand } from './commands/CleanCommand';
 import { UninstallCommand } from './commands/UninstallCommand';
 import { CopyCommand } from './commands/CopyCommand';
+import { LockCommand } from './commands/LockCommand';
 
 new Promise((resolve, reject) => {
     // eslint-disable-next-line
@@ -67,6 +68,16 @@ new Promise((resolve, reject) => {
                 .option('log-level', { type: 'string', defaultDescription: '"log"', description: 'The log level. Value can be "error", "warn", "log", "info", "debug".', choices: ['error', 'warn', 'log', 'info', 'debug'] });
         }, (args: any) => {
             const command = new UninstallCommand(args);
+            command.run().then(resolve, reject);
+        })
+
+        .command('lock', 'Generate a ropm-lock.json file that caches dependency resolution results for faster installs', (builder) => {
+            return builder
+                .option('cwd', { type: 'string', description: 'The current working directory that should be used to run the command' })
+                .option('rootDir', { type: 'string', description: 'The path to the root directory for the project. Overrides the ropm.rootDir value in package.json' })
+                .option('log-level', { type: 'string', defaultDescription: '"log"', description: 'The log level. Value can be "error", "warn", "log", "info", "debug".', choices: ['error', 'warn', 'log', 'info', 'debug'] });
+        }, (args: any) => {
+            const command = new LockCommand(args);
             command.run().then(resolve, reject);
         })
 

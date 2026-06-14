@@ -14,6 +14,7 @@
         "downlevelIteration": true,
         "noUnusedLocals": true,
         "allowSyntheticDefaultImports": true,
+        "skipLibCheck": true,
         "lib": [
             "es2020",
             "es2019.array"

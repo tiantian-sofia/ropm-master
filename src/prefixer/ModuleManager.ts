@@ -4,6 +4,7 @@ import * as semver from 'semver';
 import type { ModuleDependency } from '../util';
 import { util } from '../util';
 import type { Logger } from '@rokucommunity/logger';
+import type { LockModuleEntry } from '../LockFile';
 
 export class ModuleManager {
     constructor(public options?: {
@@ -36,7 +37,7 @@ export class ModuleManager {
      * A list of ropm aliases of modules that should not have their source code prefixed during ropm install.
      * This is the ropm alias name, and is only resolved later in the process so don't use this unless you know for sure it is populated
      */
-    private noprefixRopmAliases = [] as string[];
+    public noprefixRopmAliases = [] as string[];
 
     /**
      * Add a new project to the prefixer
@@ -60,6 +61,50 @@ export class ModuleManager {
         //remove duplicate/unnecessary modules
         await this.reduceModulesAndCreatePrefixMaps();
 
+        //copy and transform
+        await this.copyAndTransform();
+    }
+
+    /**
+     * Restore modules from previously cached lock data, skipping init and dependency resolution.
+     * The modules are reconstructed with their cached metadata so we can jump straight to copy+transform.
+     */
+    public restoreFromLockData(
+        lockModules: LockModuleEntry[],
+        hostDependencies: ModuleDependency[],
+        noprefixNpmAliases: string[]
+    ) {
+        this.hostDependencies = hostDependencies;
+        this.noprefixNpmAliases = noprefixNpmAliases;
+        this.modules = [];
+
+        for (const entry of lockModules) {
+            const module = new RopmModule(this.hostRootDir, entry.moduleDir, { logger: this.logger });
+            // Restore all the metadata that would normally be set by init()
+            module.npmAliasName = entry.npmAliasName;
+            module.npmModuleName = entry.npmModuleName;
+            module.ropmModuleName = entry.ropmModuleName;
+            module.version = entry.version;
+            module.dominantVersion = entry.dominantVersion;
+            module.packageRootDir = entry.packageRootDir;
+            module.isValid = true;
+            module.isRopmModule = true;
+            // Restore the prefix map that would normally be computed by createPrefixMap()
+            module.prefixMap = { ...entry.prefixMap };
+            this.modules.push(module);
+        }
+
+        // Compute noprefixRopmAliases from the restored module data
+        this.noprefixRopmAliases = this.modules
+            .filter(x => this.noprefixNpmAliases.includes(x.npmAliasName))
+            .map(x => x.ropmModuleName);
+    }
+
+    /**
+     * Run only the copy and transform phases (skip init and resolution).
+     * Used when restoring from a lock file.
+     */
+    public async copyAndTransform() {
         //copy every file from every module to its target location
         await Promise.all(
             this.modules.map(x => x.copyFiles())
