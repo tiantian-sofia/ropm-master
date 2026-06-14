@@ -158,11 +158,15 @@ export class RopmModule {
         this.packageRootDir = this.packageJson.ropm?.packageRootDir ? path.resolve(this.moduleDir, this.packageJson.ropm.packageRootDir) : this.moduleDir;
     }
 
-    public async copyFiles() {
+    public async copyFiles(dryRun = false) {
         const packageLogText = `${this.npmAliasName}${this.npmAliasName !== this.npmModuleName ? `(${this.npmModuleName})` : ''}`;
 
-        this.logger.log(`Copying ${packageLogText}@${this.version} as ${this.ropmModuleName}`);
-        
+        if (dryRun) {
+            this.logger.log(`[DRY-RUN] Would copy ${packageLogText}@${this.version} as ${this.ropmModuleName}`);
+        } else {
+            this.logger.log(`Copying ${packageLogText}@${this.version} as ${this.ropmModuleName}`);
+        }
+
         // Check if packageRootDir exists before trying to scan it
         if (!(await fsExtra.pathExists(this.packageRootDir))) {
             this.logger.warn(`packageRootDir "${this.packageRootDir}" does not exist for ${packageLogText}@${this.version}. Skipping file copying.`);
@@ -221,15 +225,22 @@ export class RopmModule {
         });
 
         //copy the files for this module to their destinations in the host root dir
-        await util.copyFiles(this.fileMaps);
+        if (dryRun) {
+            for (const fileMap of this.fileMaps) {
+                this.logger.log(`  ${path.relative(this.hostRootDir, fileMap.src)} → ${path.relative(this.hostRootDir, fileMap.dest)}`);
+            }
+        } else {
+            await util.copyFiles(this.fileMaps);
+        }
     }
 
     private program!: Program;
 
     /**
      * @param noprefixRopmAliases a list of npm aliases of modules that should NOT be prefixed
+     * @param dryRun if true, show what would change without writing files
      */
-    public async transform(noprefixRopmAliases: string[]) {
+    public async transform(noprefixRopmAliases: string[], dryRun = false) {
         const builder = new ProgramBuilder();
 
         //disable the Program.validate function to improve performance (we don't care about the validity of the code...that should be handled by the package publisher)
@@ -280,10 +291,20 @@ export class RopmModule {
             file.applyEdits();
         }
 
-        //write the files back to disk with their changes applied
-        await Promise.all(
-            this.files.map((file) => file.write())
-        );
+        if (dryRun) {
+            //show diffs instead of writing
+            for (const file of this.files) {
+                const diff = file.getDiff();
+                if (diff) {
+                    this.logger.log(`[DRY-RUN] Would transform ${path.relative(this.hostRootDir, file.destPath)} (${file.editCount} edits):\n${diff}`);
+                }
+            }
+        } else {
+            //write the files back to disk with their changes applied
+            await Promise.all(
+                this.files.map((file) => file.write())
+            );
+        }
     }
 
     private readonly nonPrefixedFunctionMap = {

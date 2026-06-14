@@ -39,6 +39,11 @@ export class ModuleManager {
     private noprefixRopmAliases = [] as string[];
 
     /**
+     * If true, preview what would happen without actually writing any files
+     */
+    public dryRun = false;
+
+    /**
      * Add a new project to the prefixer
      * @param modulePath the path to the module
      */
@@ -62,12 +67,12 @@ export class ModuleManager {
 
         //copy every file from every module to its target location
         await Promise.all(
-            this.modules.map(x => x.copyFiles())
+            this.modules.map(x => x.copyFiles(this.dryRun))
         );
 
         //have each module apply transforms (rename functions, components, file paths, etc...)
         await Promise.all(
-            this.modules.map(x => x.transform(this.noprefixRopmAliases))
+            this.modules.map(x => x.transform(this.noprefixRopmAliases, this.dryRun))
         );
     }
 

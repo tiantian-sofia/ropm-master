@@ -147,7 +147,10 @@ export class Util {
     /**
      * Copy a set of files
      */
-    public async copyFiles(files: Array<{ src: string; dest: string }>) {
+    public async copyFiles(files: Array<{ src: string; dest: string }>, dryRun = false) {
+        if (dryRun) {
+            return;
+        }
         await Promise.all(files.map(async file => {
             //try each copy several times, just in case there was an issue
             for (let i = 0; i <= 4; i++) {
@@ -371,4 +374,9 @@ export interface CommandArgs {
      * What level of ropm's internal logging should be performed
      */
     logLevel?: LogLevel;
+
+    /**
+     * If true, preview what would happen without actually writing any files
+     */
+    dryRun?: boolean;
 }

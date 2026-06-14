@@ -71,6 +71,14 @@ export class CleanCommand {
             absolute: true
         });
 
+        if (this.args.dryRun && rokuModulesFolders.length > 0) {
+            this.logger.log('[DRY-RUN] Would delete roku_modules folders:');
+            for (const dir of rokuModulesFolders) {
+                this.logger.log(`  - ${dir}`);
+            }
+            return;
+        }
+
         //delete the roku_modules folders
         await Promise.all(
             rokuModulesFolders.map(async (rokuModulesDir) => {

@@ -196,6 +196,13 @@ export class File {
     private edits = [] as Edit[];
 
     /**
+     * The number of edits that have been registered on this file
+     */
+    public get editCount() {
+        return this.edits.length;
+    }
+
+    /**
      * A concrete syntax tree for any parsed xml
      */
     private xmlAst!: XMLDocument;
@@ -534,6 +541,223 @@ export class File {
         if (this.bscFile?.fileContents !== undefined) {
             await fsExtra.writeFile(this.destPath, this.bscFile.fileContents);
         }
+    }
+
+    /**
+     * Generate a unified diff between the original file content and the transformed content.
+     * Returns a string showing the changes that would be made, or empty string if no changes.
+     */
+    public getDiff(): string {
+        if (this.bscFile?.fileContents === undefined) {
+            return '';
+        }
+        const original = this.readOriginalContent();
+        const transformed = this.bscFile.fileContents;
+
+        if (original === transformed) {
+            return '';
+        }
+
+        return File.unifiedDiff(original, transformed, this.destPath);
+    }
+
+    private readOriginalContent(): string {
+        try {
+            return fsExtra.readFileSync(this.srcPath, 'utf-8');
+        } catch {
+            return '';
+        }
+    }
+
+    /**
+     * Produce a unified diff between two strings, showing changed regions with context.
+     */
+    private static unifiedDiff(original: string, transformed: string, filePath: string): string {
+        const oldLines = original.split(/\r?\n/);
+        const newLines = transformed.split(/\r?\n/);
+
+        // Simple diff: mark lines as changed/added/removed using a basic approach
+        // For each old line, find matching new line (by content equality)
+        const contextSize = 3;
+
+        // Build a simple diff sequence using longest-common-prefix/suffix per line
+        const diffLines: Array<{ type: ' ' | '-' | '+'; text: string }> = [];
+
+        // Use a simple patience-like approach: match identical lines, then fill gaps
+        const matches = File.matchLines(oldLines, newLines);
+
+        let oldIdx = 0;
+        let newIdx = 0;
+
+        for (const [matchOld, matchNew] of matches) {
+            // Emit removed lines before this match
+            while (oldIdx < matchOld) {
+                diffLines.push({ type: '-', text: oldLines[oldIdx] });
+                oldIdx++;
+            }
+            // Emit added lines before this match
+            while (newIdx < matchNew) {
+                diffLines.push({ type: '+', text: newLines[newIdx] });
+                newIdx++;
+            }
+            // Emit the matched (unchanged) line
+            diffLines.push({ type: ' ', text: oldLines[oldIdx] });
+            oldIdx++;
+            newIdx++;
+        }
+
+        // Emit remaining lines
+        while (oldIdx < oldLines.length) {
+            diffLines.push({ type: '-', text: oldLines[oldIdx] });
+            oldIdx++;
+        }
+        while (newIdx < newLines.length) {
+            diffLines.push({ type: '+', text: newLines[newIdx] });
+            newIdx++;
+        }
+
+        // Group into hunks with context
+        const hunks = File.groupIntoHunks(diffLines, contextSize);
+        if (hunks.length === 0) {
+            return '';
+        }
+
+        const result: string[] = [];
+        result.push(`  --- original`);
+        result.push(`  +++ ${filePath}`);
+
+        for (const hunk of hunks) {
+            result.push(`  @@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`);
+            for (const line of hunk.lines) {
+                result.push(`  ${line}`);
+            }
+        }
+
+        return result.join('\n');
+    }
+
+    /**
+     * Match identical lines between old and new, returning pairs of (oldIndex, newIndex).
+     * Uses a greedy forward-matching approach.
+     */
+    private static matchLines(oldLines: string[], newLines: string[]): Array<[number, number]> {
+        const matches: Array<[number, number]> = [];
+        // Build a map from line content to indices in newLines
+        const newLineMap = new Map<string, number[]>();
+        for (let j = 0; j < newLines.length; j++) {
+            const line = newLines[j];
+            if (!newLineMap.has(line)) {
+                newLineMap.set(line, []);
+            }
+            newLineMap.get(line)!.push(j);
+        }
+
+        let lastNewIdx = -1;
+        for (let i = 0; i < oldLines.length; i++) {
+            const candidates = newLineMap.get(oldLines[i]);
+            if (candidates) {
+                // Find the first candidate after lastNewIdx
+                for (const j of candidates) {
+                    if (j > lastNewIdx) {
+                        matches.push([i, j]);
+                        lastNewIdx = j;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return matches;
+    }
+
+    private static groupIntoHunks(
+        diffLines: Array<{ type: ' ' | '-' | '+'; text: string }>,
+        contextSize: number
+    ): Array<{ oldStart: number; oldCount: number; newStart: number; newCount: number; lines: string[] }> {
+        // Find indices of changed lines
+        const changeIndices: number[] = [];
+        for (let i = 0; i < diffLines.length; i++) {
+            if (diffLines[i].type !== ' ') {
+                changeIndices.push(i);
+            }
+        }
+
+        if (changeIndices.length === 0) {
+            return [];
+        }
+
+        const hunks: Array<{ oldStart: number; oldCount: number; newStart: number; newCount: number; lines: string[] }> = [];
+        let hunkStartIdx = -1;
+        let hunkEndIdx = -1;
+
+        for (const changeIdx of changeIndices) {
+            const ctxStart = Math.max(0, changeIdx - contextSize);
+            const ctxEnd = Math.min(diffLines.length - 1, changeIdx + contextSize);
+
+            if (hunkStartIdx === -1) {
+                hunkStartIdx = ctxStart;
+                hunkEndIdx = ctxEnd;
+            } else if (ctxStart <= hunkEndIdx + 1) {
+                // Merge with current hunk
+                hunkEndIdx = ctxEnd;
+            } else {
+                // Emit current hunk and start new one
+                hunks.push(File.buildHunk(diffLines, hunkStartIdx, hunkEndIdx));
+                hunkStartIdx = ctxStart;
+                hunkEndIdx = ctxEnd;
+            }
+        }
+
+        // Emit last hunk
+        if (hunkStartIdx !== -1) {
+            hunks.push(File.buildHunk(diffLines, hunkStartIdx, hunkEndIdx));
+        }
+
+        return hunks;
+    }
+
+    private static buildHunk(
+        diffLines: Array<{ type: ' ' | '-' | '+'; text: string }>,
+        startIdx: number,
+        endIdx: number
+    ): { oldStart: number; oldCount: number; newStart: number; newCount: number; lines: string[] } {
+        let oldCount = 0;
+        let newCount = 0;
+        let oldStart = 0;
+        let newStart = 0;
+        let oldLineNum = 1;
+        let newLineNum = 1;
+        const lines: string[] = [];
+
+        for (let i = 0; i <= endIdx && i < diffLines.length; i++) {
+            const dl = diffLines[i];
+            if (i === startIdx) {
+                oldStart = oldLineNum;
+                newStart = newLineNum;
+            }
+            if (i >= startIdx) {
+                lines.push(dl.type + dl.text);
+                if (dl.type === ' ') {
+                    oldCount++;
+                    newCount++;
+                } else if (dl.type === '-') {
+                    oldCount++;
+                } else {
+                    newCount++;
+                }
+            }
+
+            if (dl.type === ' ') {
+                oldLineNum++;
+                newLineNum++;
+            } else if (dl.type === '-') {
+                oldLineNum++;
+            } else {
+                newLineNum++;
+            }
+        }
+
+        return { oldStart, oldCount, newStart, newCount, lines };
     }
 
     /**

@@ -41,9 +41,13 @@ export class InstallCommand {
     public async run(runNpmInstall = true): Promise<void> {
         await this.loadHostPackageJson();
         this.updateLogLevel();
-        await this.deleteAllRokuModulesFolders();
-        if (runNpmInstall) {
-            await this.npmInstall();
+        if (this.args.dryRun) {
+            this.logger.log('[DRY-RUN] Skipping clean and npm install');
+        } else {
+            await this.deleteAllRokuModulesFolders();
+            if (runNpmInstall) {
+                await this.npmInstall();
+            }
         }
         await this.processModules();
     }
@@ -103,6 +107,7 @@ export class InstallCommand {
 
         this.moduleManager.hostRootDir = this.hostRootDir;
         this.moduleManager.noprefixNpmAliases = this.hostPackageJson?.ropm?.noprefix ?? [];
+        this.moduleManager.dryRun = !!this.args.dryRun;
 
         //copy all of them at once, wait for them all to complete
         for (const modulePath of modulePaths) {
