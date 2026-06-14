@@ -6,6 +6,9 @@ import * as fsExtra from 'fs-extra';
 import { InitCommand } from './InitCommand';
 import { CleanCommand } from './CleanCommand';
 import { ModuleManager } from '../prefixer/ModuleManager';
+import { RopmModule } from '../prefixer/RopmModule';
+import { readLockFile, computeInputHash, validateLockFile } from '../lockfile';
+import type { RopmLockFile } from '../lockfile';
 
 export class InstallCommand {
     constructor(
@@ -18,7 +21,7 @@ export class InstallCommand {
 
     public logger = util.createLogger();
 
-    private moduleManager = new ModuleManager({ logger: this.logger });
+    public moduleManager = new ModuleManager({ logger: this.logger });
 
 
     private get hostRootDir() {
@@ -95,6 +98,27 @@ export class InstallCommand {
      * Copy all modules to roku_modules
      */
     private async processModules() {
+        // Try the lock file path first
+        const lockData = readLockFile(this.cwd);
+        const currentHash = computeInputHash(this.cwd);
+
+        if (lockData && validateLockFile(lockData, currentHash)) {
+            this.logger.debug('Using ropm-lock.json (inputs unchanged)');
+            await this.processModulesFromLock(lockData);
+            return;
+        }
+
+        if (lockData) {
+            this.logger.debug('Lock file is stale, running full resolution');
+        }
+
+        await this.processModulesFullResolution();
+    }
+
+    /**
+     * Full resolution path: runs npm ls, init, reduce, copy, transform
+     */
+    private async processModulesFullResolution() {
         const modulePaths = this.getProdDependencies();
 
         //remove the host module from the list (it should always be the first entry)
@@ -110,6 +134,44 @@ export class InstallCommand {
         }
 
         await this.moduleManager.process();
+    }
+
+    /**
+     * Lock file path: hydrates modules from cached data, skips resolution, goes straight to copy+transform
+     */
+    private async processModulesFromLock(lockData: RopmLockFile) {
+        this.moduleManager.hostDependencies = lockData.hostDependencies;
+        this.moduleManager.hostRootDir = this.hostRootDir;
+        this.moduleManager.noprefixNpmAliases = this.hostPackageJson?.ropm?.noprefix ?? [];
+
+        for (const lockedModule of lockData.modules) {
+            if (!lockedModule.isValid || !lockedModule.isRopmModule) {
+                continue;
+            }
+
+            const moduleDir = path.resolve(this.cwd, lockedModule.moduleDirRelative);
+            const mod = new RopmModule(this.hostRootDir, moduleDir, { logger: this.logger });
+
+            // Hydrate resolved properties directly, skipping init()
+            mod.npmModuleName = lockedModule.npmModuleName;
+            mod.version = lockedModule.version;
+            mod.dominantVersion = lockedModule.dominantVersion;
+            mod.ropmModuleName = lockedModule.ropmModuleName;
+            mod.packageRootDir = path.resolve(this.cwd, lockedModule.packageRootDirRelative);
+            mod.isRopmModule = lockedModule.isRopmModule;
+            mod.isValid = lockedModule.isValid;
+            mod.prefixMap = { ...lockedModule.prefixMap };
+
+            this.moduleManager.modules.push(mod);
+        }
+
+        // Copy and transform still run (actual file I/O)
+        await Promise.all(
+            this.moduleManager.modules.map(x => x.copyFiles())
+        );
+        await Promise.all(
+            this.moduleManager.modules.map(x => x.transform(lockData.noprefixRopmAliases))
+        );
     }
 
     /**

@@ -36,7 +36,7 @@ export class ModuleManager {
      * A list of ropm aliases of modules that should not have their source code prefixed during ropm install.
      * This is the ropm alias name, and is only resolved later in the process so don't use this unless you know for sure it is populated
      */
-    private noprefixRopmAliases = [] as string[];
+    public noprefixRopmAliases = [] as string[];
 
     /**
      * Add a new project to the prefixer
